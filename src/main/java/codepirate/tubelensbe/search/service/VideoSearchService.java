@@ -1,6 +1,5 @@
 package codepirate.tubelensbe.search.service;
 
-
 import codepirate.tubelensbe.search.dto.VideoSearchResult;
 import codepirate.tubelensbe.search.repository.VideoSearchRepository;
 import lombok.RequiredArgsConstructor;
@@ -36,18 +35,35 @@ public class VideoSearchService {
 
         Set<String> seenTitles = new HashSet<>();
         return allResults.stream()
-                .sorted(byPerfectMatchFirst(perfectMatchTitles))
+                .sorted(byPerfectMatchAndViewCount(perfectMatchTitles))
                 .filter(result -> result.getTitle() != null && seenTitles.add(result.getTitle()))
                 .toList();
     }
 
     private boolean isPerfectMatch(VideoSearchResult result, String input, List<String> keywords) {
-        String title = result.getTitle();
-        return title != null && title.contains(input) && keywords.stream().allMatch(title::contains);
+        if (result.getTitle() == null) return false;
+
+        // 문자열 정규화: 공백, 특수문자 제거 + 소문자 변환
+        String normalizedTitle = normalize(result.getTitle());
+        String normalizedInput = normalize(input);
+
+        return normalizedTitle.contains(normalizedInput) &&
+                keywords.stream().allMatch(k -> normalizedTitle.contains(normalize(k)));
     }
 
-    private Comparator<VideoSearchResult> byPerfectMatchFirst(Set<String> perfectTitles) {
-        return Comparator.comparing((VideoSearchResult r) -> perfectTitles.contains(r.getTitle()))
-                .reversed(); // true 우선
+    // 문자열 정규화 메서드
+    private String normalize(String str) {
+        if (str == null) return "";
+        // 공백, -, _, :, ., , 등 특수문자 제거 + 소문자 변환
+        return str.replaceAll("[\\s\\-_:.,]", "").toLowerCase();
     }
+
+
+    private Comparator<VideoSearchResult> byPerfectMatchAndViewCount(Set<String> perfectTitles) {
+        return Comparator
+                .comparing((VideoSearchResult r) -> perfectTitles.contains(r.getTitle())) // 완전 일치 여부
+                .reversed() // true 우선
+                .thenComparing(VideoSearchResult::getViewCount, Comparator.reverseOrder());
+    }
+
 }

@@ -37,26 +37,30 @@ public class SentimentService {
      * @return Map
      */
     public SentimentPercent getYoutubeComments(String videoId) {
-        YouTubeCommentResponse youTubeCommentResponse = youTubeCommentsRepository.getComments(
-                "snippet",
-                videoId,
-                YOUTUBE_API_KEY
-        );
-
         List<Comment> comments = new ArrayList<>();
-        youTubeCommentResponse.getItems().forEach(commentJson -> {
-            Comment comment = Comment.builder()
-                    .commentId(commentJson.getId())
-                    .content(commentJson.getSnippet().getTopLevelComment().getSnippet().getTextDisplay())
-                    .build();
-            comments.add(comment);
-        });
-        comments.removeFirst();
+        try {
+            YouTubeCommentResponse youTubeCommentResponse = youTubeCommentsRepository.getComments(
+                    "snippet",
+                    videoId,
+                    YOUTUBE_API_KEY
+            );
 
-        SentimentVectorResponse vectors = pythonRepository.sentimentVector(comments);
+            youTubeCommentResponse.getItems().forEach(commentJson -> {
+                comments.add(Comment.builder()
+                        .commentId(commentJson.getId())
+                        .content(commentJson.getSnippet().getTopLevelComment().getSnippet().getTextDisplay())
+                        .build());
+            });
 
-        vectors.getComments().forEach(commentJson -> {
-            commentSentimentEsRepository.save(
+            if (!comments.isEmpty()) comments.remove(0);
+
+            if (comments.isEmpty()) {
+                return SentimentPercent.builder().positive(0).neutral(0).negative(0).build();
+            }
+
+            SentimentVectorResponse vectors = pythonRepository.sentimentVector(comments);
+
+            vectors.getComments().forEach(commentJson -> commentSentimentEsRepository.save(
                     CommentSentiment.builder()
                             .id(commentJson.getCommentId())
                             .videoId(videoId)
@@ -64,17 +68,22 @@ public class SentimentService {
                             .sentimentType(commentJson.getSentimentType())
                             .score(commentJson.getScore())
                             .build()
-            );
-        });
-        int total = comments.size();
-        double positive = vectors.getComments().stream().filter(c -> c.getSentimentType() == SentimentType.POSITIVE).count();
-        double neutral = vectors.getComments().stream().filter(c -> c.getSentimentType() == SentimentType.NEUTRAL).count();
-        double negative = vectors.getComments().stream().filter(c -> c.getSentimentType() == SentimentType.NEGATIVE).count();
+            ));
 
-        return SentimentPercent.builder()
-                .positive(positive / total * 100)
-                .neutral(neutral / total * 100)
-                .negative(negative / total * 100)
-                .build();
+            int total = comments.size();
+            double positive = vectors.getComments().stream().filter(c -> c.getSentimentType() == SentimentType.POSITIVE).count();
+            double neutral = vectors.getComments().stream().filter(c -> c.getSentimentType() == SentimentType.NEUTRAL).count();
+            double negative = vectors.getComments().stream().filter(c -> c.getSentimentType() == SentimentType.NEGATIVE).count();
+
+            return SentimentPercent.builder()
+                    .positive(positive / total * 100)
+                    .neutral(neutral / total * 100)
+                    .negative(negative / total * 100)
+                    .build();
+
+        } catch (Exception e) {
+            log.error("댓글 감정 분석 실패: {}", e.getMessage(), e);
+            return SentimentPercent.builder().positive(0).neutral(0).negative(0).build();
+        }
     }
 }

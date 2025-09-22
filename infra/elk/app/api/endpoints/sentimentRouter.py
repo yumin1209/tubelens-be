@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-@router.post("/encode", response_model=CommentSentimentResponse)
+@app.post("/api/encode", response_model=CommentSentimentResponse)
 async def encode(comments: list[Comment]):
     logger.info(f"감정분석 요청 받음: {len(comments)}개 댓글")
     try:

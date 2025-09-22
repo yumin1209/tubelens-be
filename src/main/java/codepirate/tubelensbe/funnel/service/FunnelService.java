@@ -1,7 +1,6 @@
 package codepirate.tubelensbe.funnel.service;
 
 import codepirate.tubelensbe.auth.jwt.JwtTokenProvider;
-import codepirate.tubelensbe.auth.oauth2.service.GoogleTokenRefreshService;
 import codepirate.tubelensbe.funnel.Repository.FunnelYoutubeRepository;
 import codepirate.tubelensbe.funnel.dto.AnalyticsReportResponse;
 import codepirate.tubelensbe.funnel.dto.FunnelResponse;
@@ -24,7 +23,6 @@ public class FunnelService {
     private final FunnelYoutubeRepository funnelYoutubeRepository;
     private final UserRepository userRepository;
     private final JwtTokenProvider jwtTokenProvider;
-    private final GoogleTokenRefreshService googleTokenRefreshService;
 
     public FunnelResponse getFunnel(String jwtToken) {
         try {
@@ -41,22 +39,10 @@ public class FunnelService {
                 throw new RuntimeException("채널 ID가 없습니다. 다시 로그인해주세요.");
             }
 
-            // Google OAuth 토큰이 만료된 경우 갱신
-            if (user.getGoogleTokenExpiryDate() != null &&
-                    user.getGoogleTokenExpiryDate().isBefore(Instant.now())) {
-                googleTokenRefreshService.refreshGoogleToken(user);
-            }
-
             // Google OAuth 토큰으로 YouTube Analytics API 호출
             String googleOAuthToken = "Bearer " + user.getGoogleAccessToken();
 
-            // 요청 파라미터 로깅
-            log.info("YouTube Analytics API 요청 파라미터:");
-            log.info("- 인증 토큰: {}", googleOAuthToken.substring(0, 15) + "...");
-            log.info("- 채널 ID: {}", channelId);
-            log.info("- 시작일: {}", LocalDate.now().minusMonths(6).format(DateTimeFormatter.ofPattern("yyyy-MM-dd")));
-            log.info("- 종료일: {}", LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")));
-
+            // YouTube Analytics API 호출
             AnalyticsReportResponse funnel = funnelYoutubeRepository.getFunnelResponse(
                     googleOAuthToken,
                     "channel==" + channelId,
@@ -67,47 +53,14 @@ public class FunnelService {
                     "-views"
             );
 
-            // 응답 로깅
-            log.info("YouTube Analytics API 응답: {}", funnel);
-
-            // 응답 구조 상세 로깅
-            if (funnel != null) {
-                log.info("응답 종류(kind): {}", funnel.getKind());
-
-                if (funnel.getColumnHeaders() != null) {
-                    log.info("컬럼 헤더 수: {}", funnel.getColumnHeaders().size());
-                    for (int i = 0; i < funnel.getColumnHeaders().size(); i++) {
-                        AnalyticsReportResponse.ColumnHeader header = funnel.getColumnHeaders().get(i);
-                        log.info("컬럼 #{}: 이름={}, 타입={}, 데이터타입={}",
-                                i, header.getName(), header.getColumnType(), header.getDataType());
-                    }
-                } else {
-                    log.info("컬럼 헤더 없음");
-                }
-
-                if (funnel.getRows() != null) {
-                    log.info("데이터 행 수: {}", funnel.getRows().size());
-                    for (int i = 0; i < funnel.getRows().size(); i++) {
-                        List<Object> row = funnel.getRows().get(i);
-                        log.info("행 #{}: {}", i, row);
-                    }
-                } else {
-                    log.info("데이터 행 없음");
-                }
-            } else {
-                log.error("YouTube Analytics API 응답이 null입니다");
-            }
-
-            // 이하 기존 코드 동일...
+            // FunnelResponse 빌드
             FunnelResponse.FunnelResponseBuilder builder = FunnelResponse.builder();
 
-            if (funnel.getRows() != null) {
+            if (funnel != null && funnel.getRows() != null) {
                 for (List<Object> row : funnel.getRows()) {
                     if (row.size() >= 2) {
                         String type = row.get(0).toString();
                         long views = Long.parseLong(row.get(1).toString());
-
-                        log.info("행 처리: 유형={}, 조회수={}", type, views);
 
                         switch (type) {
                             case "EXT_URL":
@@ -126,9 +79,7 @@ public class FunnelService {
                                 builder.SUBSCRIBER(views);
                                 break;
                             case "CHANNEL":
-                                builder.CHANNEL(views);
-                                break;
-                            case "YT_CHANNEL":  // 이 부분 추가
+                            case "YT_CHANNEL":
                                 builder.CHANNEL(views);
                                 break;
                             case "NOTIFICATION":
@@ -138,7 +89,6 @@ public class FunnelService {
                                 builder.ADVERTISING(views);
                                 break;
                             default:
-                                log.info("기타 유형 발견: {}", type);
                                 builder.etc(views);
                                 break;
                         }
@@ -146,12 +96,9 @@ public class FunnelService {
                 }
             }
 
-            FunnelResponse response = builder.build();
-            log.info("최종 응답: {}", response);
-            return response;
+            return builder.build();
         } catch (Exception e) {
-            log.error("유튜브 퍼널 데이터 가져오기 실패: {}", e.getMessage(), e);
-            // 오류 발생 시 빈 응답 반환
+            log.error("유튜브 퍼널 데이터 가져오기 실패: {}", e.getMessage());
             return FunnelResponse.builder().build();
         }
     }

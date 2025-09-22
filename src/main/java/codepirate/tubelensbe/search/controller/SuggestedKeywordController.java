@@ -1,17 +1,15 @@
 package codepirate.tubelensbe.search.controller;
 
 import codepirate.tubelensbe.search.dto.KeywordGroup;
-import codepirate.tubelensbe.search.dto.VideoSearchResult;
-import codepirate.tubelensbe.search.repository.VideoSearchRepository;
 import codepirate.tubelensbe.search.service.SuggestedKeywordService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
-import java.util.*;
-import java.util.stream.Collectors;
-
-import static codepirate.tubelensbe.search.util.StringTokenUtil.extractTokens;
+import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
@@ -20,7 +18,7 @@ public class SuggestedKeywordController {
 
     private final SuggestedKeywordService suggestedKeywordService;
 
-    @GetMapping("suggestion")
+    @GetMapping("/suggestion")
     public ResponseEntity<List<KeywordGroup>> getSuggestedKeywords(
             @RequestParam String keyword,
             @RequestParam(required = false, defaultValue = "low") String fuzzinessLevel) {

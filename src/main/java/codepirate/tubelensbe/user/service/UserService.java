@@ -2,13 +2,12 @@ package codepirate.tubelensbe.user.service;
 
 import codepirate.tubelensbe.TubelensBeApplication;
 import codepirate.tubelensbe.auth.common.Authority;
+import codepirate.tubelensbe.auth.oauth2.service.GoogleTokenRefreshService;
 import codepirate.tubelensbe.auth.refreshtoken.RefreshToken;
 import codepirate.tubelensbe.auth.refreshtoken.RefreshTokenRepository;
 import codepirate.tubelensbe.user.domain.User;
-import codepirate.tubelensbe.user.exception.YouTubeApiException;
 import codepirate.tubelensbe.user.repository.UserRepository;
-import com.google.api.client.auth.oauth2.BearerToken;
-import com.google.api.client.auth.oauth2.Credential;
+import com.google.api.client.googleapis.auth.oauth2.GoogleCredential;
 import com.google.api.client.googleapis.javanet.GoogleNetHttpTransport;
 import com.google.api.client.http.HttpTransport;
 import com.google.api.client.json.jackson2.JacksonFactory;
@@ -19,7 +18,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
@@ -30,19 +28,18 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class UserService {
 
-    private final static Logger Log = LoggerFactory.getLogger(TubelensBeApplication.class);
+    private static final Logger Log = LoggerFactory.getLogger(TubelensBeApplication.class);
 
     @Value("${spring.security.oauth2.client.registration.google.client-id}")
     private String clientId;
@@ -53,27 +50,11 @@ public class UserService {
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final OAuth2AuthorizedClientService authorizedClientService;
+    private final GoogleTokenRefreshService googleTokenRefreshService;
 
-    public Optional<User> findByGoogleId(String googleId) {
-        return userRepository.findByGoogleId(googleId);
-    }
-
-    public Optional<User> findByName(String name) {
-        return userRepository.findByName(name);
-    }
-
-    public String findByChannelId(String refreshToken) {
-        RefreshToken tokenEntity = refreshTokenRepository.findByToken(refreshToken);
-        User user = tokenEntity.getUser();  // RefreshToken -> User
-        String channelId = user.getChannelId();  // User -> channelId
-
-        if (channelId == null) {
-            throw new IllegalStateException("사용자에 채널 ID가 등록되어 있지 않습니다.");
-        }
-
-        return channelId;
-    }
-
+    /* ==========================
+       OAuth2 사용자 처리
+       ========================== */
     public Map<String, Object> processOAuth2User(OAuth2AuthenticationToken oauthToken, OAuth2User oauth2User) {
         String googleId = oauth2User.getAttribute("sub");
         OAuth2TokenInfo tokenInfo = getOAuth2TokenInfo(oauthToken);
@@ -83,6 +64,36 @@ public class UserService {
                 .orElseGet(() -> processNewUser(oauth2User, tokenInfo));
     }
 
+    @Transactional
+    protected Map<String, Object> processNewUser(OAuth2User oauth2User, OAuth2TokenInfo tokenInfo) {
+        String googleId = oauth2User.getAttribute("sub");
+        User user = new User(
+                googleId,
+                oauth2User.getAttribute("name"),
+                oauth2User.getAttribute("email"),
+                oauth2User.getAttribute("picture"),
+                Authority.ROLE_USER
+        );
+
+        fetchAndSetChannelId(user);
+
+        return convertUserToMap(user);
+    }
+
+    private Map<String, Object> processExistingUser(User user, OAuth2TokenInfo tokenInfo) {
+        fetchAndSetChannelId(user);
+
+        if (user.getHire_date() == null) {
+            user.setHire_date(java.util.Date.from(Instant.now()));
+            userRepository.save(user);
+        }
+
+        return convertUserToMap(user);
+    }
+
+    /* ==========================
+       JWT 사용자 처리
+       ========================== */
     public Map<String, Object> processJwtUser(UserDetails userDetails) {
         String username = userDetails.getUsername();
 
@@ -97,33 +108,24 @@ public class UserService {
         return basicInfo;
     }
 
-    //youtube api v3 호출
-    private Map<String, Object> processExistingUser(User user, OAuth2TokenInfo tokenInfo) {
-        fetchAndSetChannelId(user, tokenInfo);
+    /* ==========================
+       유틸 / DB 변환
+       ========================== */
+    public Map<String, Object> convertUserToMap(User user) {
+        Map<String, Object> userInfo = new HashMap<>();
+        userInfo.put("id", user.getId());
+        userInfo.put("name", user.getName());
+        userInfo.put("email", user.getEmail());
 
-        if (user.getHire_date() == null) {
-            user.setHire_date(new java.util.Date());
-            userRepository.save(user);
+        String pictureUrl = user.getPicture();
+        if (pictureUrl != null && !pictureUrl.startsWith("http")) {
+            pictureUrl = "https://lh3.googleusercontent.com/a/" + pictureUrl;
         }
-
-        return convertUserToMap(user);
-    }
-
-    @Transactional
-    private Map<String, Object> processNewUser(OAuth2User oauth2User, OAuth2TokenInfo tokenInfo) {
-        String googleId = oauth2User.getAttribute("sub");
-
-        User user = new User(
-                googleId,
-                oauth2User.getAttribute("name"),
-                oauth2User.getAttribute("email"),
-                oauth2User.getAttribute("picture"),
-                Authority.ROLE_USER
-        );
-
-        fetchAndSetChannelId(user, tokenInfo);
-
-        return convertUserToMap(user);
+        userInfo.put("picture", pictureUrl);
+        userInfo.put("googleId", user.getGoogleId());
+        userInfo.put("channel_id", user.getChannelId());
+        userInfo.put("hire_date", user.getHire_date());
+        return userInfo;
     }
 
     private OAuth2TokenInfo getOAuth2TokenInfo(OAuth2AuthenticationToken oauthToken) {
@@ -145,111 +147,79 @@ public class UserService {
         return new OAuth2TokenInfo(accessToken, refreshToken);
     }
 
-    //유틸
-    public Map<String, Object> convertUserToMap(User user) {
-        Map<String, Object> userInfo = new HashMap<>();
-        userInfo.put("id", user.getId());
-        userInfo.put("name", user.getName());
-        userInfo.put("email", user.getEmail());
-
-        String pictureUrl = user.getPicture();
-        if (pictureUrl != null && !pictureUrl.startsWith("http")) {
-            pictureUrl = "https://lh3.googleusercontent.com/a/" + pictureUrl;
-        }
-        userInfo.put("picture", pictureUrl);
-        userInfo.put("googleId", user.getGoogleId());
-        userInfo.put("channel_id", user.getChannelId()); // 채널 ID 추가
-        userInfo.put("hire_date", user.getHire_date()); // 가입일 추가
-        return userInfo;
-    }
-
-    private YouTube getYoutubeClient(String accessToken, String refreshToken) throws GeneralSecurityException, IOException {
+    /* ==========================
+       YouTube API 호출
+       ========================== */
+    private YouTube getYoutubeClient(User user) throws GeneralSecurityException, IOException {
         HttpTransport httpTransport = GoogleNetHttpTransport.newTrustedTransport();
         JacksonFactory jsonFactory = JacksonFactory.getDefaultInstance();
 
-        // OAuth2Credentials 사용
-        Credential credential = new Credential.Builder(BearerToken.authorizationHeaderAccessMethod())
+        if (user.getGoogleAccessToken() == null || user.getGoogleAccessToken().isEmpty()) {
+            googleTokenRefreshService.refreshGoogleToken(user);
+        }
+
+        GoogleCredential credential = new GoogleCredential.Builder()
                 .setTransport(httpTransport)
                 .setJsonFactory(jsonFactory)
-                .build();
-
-        credential.setAccessToken(accessToken);
-        credential.setRefreshToken(refreshToken);
+                .setClientSecrets(clientId, clientSecret)
+                .build()
+                .setAccessToken(user.getGoogleAccessToken())
+                .setRefreshToken(user.getGoogleRefreshToken());
 
         return new YouTube.Builder(httpTransport, jsonFactory, credential)
                 .setApplicationName("TubelensBeApplication")
                 .build();
     }
 
-    public String fetchMyChannelId(String accessToken, String refreshToken) {
-        ChannelListResponse channelResponse = new ChannelListResponse();
+    /* ==========================
+       채널 ID 안전하게 처리
+       ========================== */
+    @Transactional
+    public String findByChannelId(String refreshToken) {
+        RefreshToken tokenEntity = refreshTokenRepository.findByToken(refreshToken);
+        if (tokenEntity == null) {
+            throw new RuntimeException("유효하지 않은 토큰입니다.");
+        }
 
+        User user = tokenEntity.getUser();
+
+        if (user.getChannelId() == null || user.getChannelId().isEmpty()) {
+            fetchAndSetChannelId(user);
+        }
+
+        userRepository.flush();
+
+        if (user.getChannelId() == null || user.getChannelId().isEmpty()) {
+            throw new RuntimeException("채널 ID가 없습니다. 다시 로그인해주세요.");
+        }
+
+        return user.getChannelId();
+    }
+
+    @Transactional
+    protected void fetchAndSetChannelId(User user) {
         try {
-            YouTube youtube = getYoutubeClient(accessToken, refreshToken);
+            if (user.getChannelId() != null && !user.getChannelId().isEmpty()) return;
 
-            YouTube.Channels.List channelRequest = youtube.channels().list(List.of("id"));
-            channelRequest.setMine(true);
-            channelRequest.setOauthToken(accessToken);
+            YouTube youtube = getYoutubeClient(user);
+            YouTube.Channels.List request = youtube.channels().list(List.of("id"));
+            request.setMine(true);
+            ChannelListResponse response = request.execute();
 
-            channelResponse = channelRequest.execute();
-            if (channelResponse.getItems().isEmpty()) {
+            if (response.getItems().isEmpty()) {
                 throw new IllegalStateException("채널 ID를 찾을 수 없습니다.");
             }
-        } catch (IOException e) {
-            log.error("""
-                    YouTube API 호출 중 오류가 발생했습니다:
-                    메시지: {}
-                    액세스 토큰: {}
-                    """, e.getMessage(), accessToken);
-            throw new YouTubeApiException("YouTube API에 접근할 수 없습니다", e);
-        } catch (GeneralSecurityException e) {
-            log.error("YouTube API 보안 오류: {}", e.getMessage(), e);
-            throw new YouTubeApiException("YouTube API 보안 설정에 문제가 있습니다", e);
-        }
-        return channelResponse.getItems().get(0).getId();
-    }
 
-    @Async
-    @Transactional
-    public CompletableFuture<String> fetchChannelIdAsync(String accessToken, String refreshToken) {
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                return fetchMyChannelId(accessToken, refreshToken);
-            } catch (Exception e) {
-                log.error("채널 ID 조회 실패", e);
-                return null;
-            }
-        }, Executors.newVirtualThreadPerTaskExecutor());
-    }
+            String channelId = response.getItems().get(0).getId();
+            user.setChannelId(channelId);
+            userRepository.saveAndFlush(user);
 
-    private void fetchAndSetChannelId(User user, OAuth2TokenInfo tokenInfo) {
-        if ((user.getChannelId() == null || user.getChannelId().isEmpty()) && tokenInfo.accessToken != null) {
-            try {
-                // 비동기 호출
-                CompletableFuture<String> channelIdFuture =
-                        fetchChannelIdAsync(tokenInfo.accessToken, tokenInfo.refreshToken);
-
-                // 비동기 결과 처리
-                channelIdFuture.thenAccept(channelId -> {
-                    if (channelId != null && !channelId.isEmpty()) {
-                        user.setChannelId(channelId);
-                        userRepository.save(user);
-                    }
-                }).exceptionally(ex -> {
-                    log.error("YouTube 채널 ID 가져오기 실패: " + ex.getMessage());
-                    return null;
-                });
-
-                // 선택 사항: 결과를 기다리려면 (비동기의 장점이 줄어듦)
-                // String channelId = channelIdFuture.get(5, TimeUnit.SECONDS);
-
-            } catch (Exception e) {
-                log.error("YouTube 채널 ID 가져오기 실패: " + e.getMessage());
-            }
+            log.info("채널 ID 저장 완료: {}", channelId);
+        } catch (Exception e) {
+            log.error("YouTube 채널 ID 가져오기 실패: {}", e.getMessage(), e);
+            throw new RuntimeException("채널 ID가 없습니다. 다시 로그인해주세요.");
         }
     }
 
-
-    private record OAuth2TokenInfo(String accessToken, String refreshToken) {
-    }
+    private record OAuth2TokenInfo(String accessToken, String refreshToken) {}
 }
